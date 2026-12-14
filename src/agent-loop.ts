@@ -1,9 +1,10 @@
 import { streamText, type ModelMessage } from 'ai'
+import { ToolRegistry } from './tool-registry.js'
 import { detect, recordCall, recordResult, resetHistory } from './loop-detection.js'
 import { isRetryable, calculateDelay, sleep } from './retry.js'
 
-const MAX_STEPS = 15
-const MAX_RETRIES = 3
+const MAX_STEPS = 15000
+const MAX_RETRIES = 300
 
 export interface BudgetState {
   used: number
@@ -12,7 +13,7 @@ export interface BudgetState {
 
 export async function agentLoop(
   model: any,
-  tools: any,
+  registry: ToolRegistry,
   messages: ModelMessage[],
   system: string,
   budget: BudgetState,
@@ -42,7 +43,7 @@ export async function agentLoop(
         const result = streamText({
           model,
           system,
-          tools,
+          tools: registry.toAISDKFormat(),
           messages,
           maxRetries: 0,
           onError: ({ error }) => {

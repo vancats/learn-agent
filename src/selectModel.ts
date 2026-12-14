@@ -17,7 +17,7 @@ export function selectModel() {
 
   if (apiKey && baseURL && modelId) {
     const foxcode = createOpenAI({ name: 'foxcode', apiKey, baseURL })
-    return foxcode.chat(modelId)
+    return foxcode(modelId)
   }
 
   if (vertexProject) {
