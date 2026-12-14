@@ -1,84 +1,89 @@
-import './env.js'
+import './fns/env.js'
 import { type ModelMessage } from 'ai'
 import { createInterface } from 'node:readline'
-import { selectModel } from './selectModel.js'
-import { allTools } from './tools.js'
-import { agentLoop, type BudgetState } from './agent-loop'
-import { ToolRegistry } from './tool-registry'
-import { MCPClient, MockMCPClient } from './mcp-client.js'
+import { selectModel } from './fns/selectModel.js'
+import { allTools } from './tools/index.js'
+import { agentLoop } from './agent/loop.js'
+import { ToolDefinition, ToolRegistry } from './tools/registry.js'
+import { MCPClient, MockMCPClient } from './tools/mcp-client.js'
+import { SessionStore } from './session/store.js'
+import { coreRules, deferredTools, PromptBuilder, PromptContext, sessionContext, toolGuide } from './context/prompt-builder.js'
+import { connectMCP, initTools, registerSimulatedTools } from './tools/initTools.js'
 
 const model = selectModel()
 
-const messages: ModelMessage[] = []
-const rl = createInterface({ input: process.stdin, output: process.stdout })
-const SYSTEM = '你是 Learn Agent，一个专注于软件开发的 AI 助手。你说话简洁直接，喜欢用代码示例来解释问题。如果用户的问题不够清晰，你会反问而不是瞎猜。'
-
-// Tools
-const registry = new ToolRegistry()
+export const registry = new ToolRegistry()
 registry.register(...allTools)
-async function connectMCP() {
-  const githubToken = process.env.GITHUB_PERSONAL_ACCESS_TOKEN
+initTools(registry)
 
-  let canSpawn = true
-  try {
-    const { execSync } = await import('node:child_process')
-    execSync('echo test', { stdio: 'ignore' })
-  } catch {
-    canSpawn = false
+async function main() {
+  await connectMCP(registry)
+
+  // Session 持久化
+  const isContinue = process.argv.includes('--continue')
+  const sessionId = 'default'
+  const store = new SessionStore(sessionId)
+
+  let messages: ModelMessage[] = []
+  if (isContinue && store.exists()) {
+    messages = store.load()
+    console.log(`\n[Session] 恢复会话 "${sessionId}"，${messages.length} 条历史消息`)
+  } else {
+    console.log(`\n[Session] 新会话 "${sessionId}"`)
   }
 
-  if (githubToken && canSpawn) {
-    console.log('\n连接 GitHub MCP Server...')
-    try {
-      const client = new MCPClient(
-        'pnpm', ['dlx', '@modelcontextprotocol/server-github'],
-        { GITHUB_PERSONAL_ACCESS_TOKEN: githubToken },
-      )
-      const tools = await registry.registerMCPServer('github', client)
-      console.log(`  已注册 ${tools.length} 个 MCP 工具`)
-      return
-    } catch (err) {
-      console.log(`  MCP 连接失败: ${err instanceof Error ? err.message : err}`)
-      console.log('  降级为 Mock MCP...')
-    }
+  // Prompt Pipe 组装 system prompt
+  const builder = new PromptBuilder()
+    .pipe('coreRules', coreRules())
+    .pipe('toolGuide', toolGuide())
+    .pipe('deferredTools', deferredTools())
+    .pipe('sessionContext', sessionContext())
+
+  const promptCtx: PromptContext = {
+    toolCount: registry.getActiveTools().length,
+    deferredToolSummary: registry.getDeferredToolSummary(),
+    sessionMessageCount: messages.length,
+    sessionId,
   }
 
-  if (!githubToken) {
-    console.log('\n未配置 GITHUB_PERSONAL_ACCESS_TOKEN，使用 Mock MCP')
+  const SYSTEM = builder.build(promptCtx)
+
+  // Debug: 显示 Prompt Pipe 各模块状态
+  builder.debug(promptCtx)
+
+  const activeTools = registry.getActiveTools()
+  console.log(`活跃工具: ${activeTools.length} 个`)
+
+  const rl = createInterface({ input: process.stdin, output: process.stdout })
+
+  function ask() {
+    rl.question('\nYou: ', async (input) => {
+      const trimmed = input.trim()
+      if (!trimmed || trimmed === 'exit') {
+        console.log('Bye!')
+        await registry.closeAllMCP()
+        rl.close()
+        return
+      }
+
+      const userMsg: ModelMessage = { role: 'user', content: trimmed }
+      messages.push(userMsg)
+      store.append(userMsg)
+
+      const beforeLen = messages.length
+      await agentLoop(model, registry, messages, SYSTEM)
+
+      // 持久化本轮新增的消息（agent loop 会往 messages 里 push assistant/tool 消息）
+      const newMessages = messages.slice(beforeLen)
+      store.appendAll(newMessages)
+
+      ask()
+    })
   }
 
-  const mockClient = new MockMCPClient()
-  const tools = await registry.registerMCPServer('github', mockClient)
-  console.log(`  已注册 ${tools.length} 个 Mock MCP 工具`)
-}
-console.log(`已注册 ${registry.getAll().length} 个工具：`)
-for (const tool of registry.getAll()) {
-  const flags = [
-    tool.isConcurrencySafe ? '可并发' : '串行',
-    tool.isReadOnly ? '只读' : '读写',
-  ].join(', ')
-  console.log(`  - ${tool.name}（${flags}）`)
+  console.log('Super Agent v0.7 — Session + Prompt Pipe (type "exit" to quit)')
+  console.log('对话会自动保存。用 pnpm run continue 恢复上次对话。\n')
+  ask()
 }
 
-// 预算由调用方持有，跨轮持续累计——agentLoop 只负责消费它
-const budget: BudgetState = { used: 0, limit: 5000000 }
-
-function ask() {
-  rl.question('\nYou: ', async (input) => {
-    const trimmed = input.trim()
-    if (!trimmed || trimmed === 'exit') {
-      console.log('Bye!')
-      rl.close()
-      return
-    }
-
-    messages.push({ role: 'user', content: trimmed })
-
-    await agentLoop(model, registry, messages, SYSTEM, budget)
-
-    ask()
-  })
-}
-
-await connectMCP()
-ask()
+main().catch(console.error)

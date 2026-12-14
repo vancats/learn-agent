@@ -1,10 +1,11 @@
 import { streamText, type ModelMessage } from 'ai'
-import { ToolRegistry } from './tool-registry.js'
+import { ToolRegistry } from '../tools/registry.js'
 import { detect, recordCall, recordResult, resetHistory } from './loop-detection.js'
 import { isRetryable, calculateDelay, sleep } from './retry.js'
 
 const MAX_STEPS = 15000
 const MAX_RETRIES = 300
+const TOKEN_BUDGET = 500000
 
 export interface BudgetState {
   used: number
@@ -16,15 +17,10 @@ export async function agentLoop(
   registry: ToolRegistry,
   messages: ModelMessage[],
   system: string,
-  budget: BudgetState,
 ) {
   let step = 0
+  let totalTokens = 0
   resetHistory()
-
-  if (budget.used > budget.limit) {
-    console.log(`\n[Token 预算已耗尽 (${budget.used}/${budget.limit})，强制停止]`)
-    return
-  }
 
   while (step < MAX_STEPS) {
     step++
@@ -46,9 +42,9 @@ export async function agentLoop(
           tools: registry.toAISDKFormat(),
           messages,
           maxRetries: 0,
-          onError: ({ error }) => {
-            if (!isRetryable(error)) console.error('  [错误]', error)
-          },
+          providerOptions: { openai: { parallelToolCalls: true } },
+
+          onError: () => { },
         })
 
         for await (const part of result.fullStream) {
@@ -112,10 +108,12 @@ export async function agentLoop(
     // Token 预算追踪：budget 由调用方持有，跨轮持续累计
     const inp = typeof stepUsage?.inputTokens === 'number' ? stepUsage.inputTokens : (stepUsage?.inputTokens?.total ?? 0)
     const out = typeof stepUsage?.outputTokens === 'number' ? stepUsage.outputTokens : (stepUsage?.outputTokens?.total ?? 0)
-    budget.used += inp + out
-    const pct = Math.round(budget.used / budget.limit * 100)
-    console.log(`  [Token] ${budget.used}/${budget.limit} (${pct}%)`)
-    if (budget.used > budget.limit) {
+    totalTokens += inp + out
+
+    if (totalTokens > TOKEN_BUDGET * 0.9) {
+      console.log(`  [Token] ${totalTokens}/${TOKEN_BUDGET} (${Math.round(totalTokens / TOKEN_BUDGET * 100)}%)`)
+    }
+    if (totalTokens > TOKEN_BUDGET) {
       console.log('\n[Token 预算耗尽，强制停止]')
       break
     }

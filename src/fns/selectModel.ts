@@ -1,6 +1,6 @@
 import path from 'node:path'
 import { createOpenAI } from '@ai-sdk/openai'
-import { createMockModel } from './mock-model'
+import { createMockModel } from '../mock-model'
 import { createVertex } from '@ai-sdk/google-vertex'
 
 export function selectModel() {
