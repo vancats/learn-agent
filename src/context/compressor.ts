@@ -176,3 +176,36 @@ export async function summarize(
     return { messages, summary: existingSummary || '', compressedCount: 0 }
   }
 }
+
+export interface CompactRunResult {
+  messages: ModelMessage[]
+  summary: string
+  cleared: number
+  compressedCount: number
+  beforeTokens: number
+  afterMCTokens: number
+  afterTokens: number
+}
+
+/** 依次执行 Layer 1 (Microcompact) 与 Layer 2 (LLM Summarization) */
+export async function compactMessages(
+  model: any,
+  messages: ModelMessage[],
+  summary: string,
+): Promise<CompactRunResult> {
+  const beforeTokens = estimateTokens(messages)
+  const mc = microcompact(messages)
+  const afterMCTokens = estimateTokens(mc.messages)
+  const comp = await summarize(model, mc.messages, summary)
+  const afterTokens = estimateTokens(comp.messages)
+
+  return {
+    messages: comp.messages,
+    summary: comp.summary,
+    cleared: mc.cleared,
+    compressedCount: comp.compressedCount,
+    beforeTokens,
+    afterMCTokens,
+    afterTokens,
+  }
+}

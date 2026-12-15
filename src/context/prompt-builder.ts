@@ -69,3 +69,21 @@ export function sessionContext(): PipeFn {
     return `[会话信息] 当前会话 ${ctx.sessionId}，已有 ${ctx.sessionMessageCount} 条历史消息。`
   }
 }
+
+/** 使用默认管道组装 System Prompt，并可选输出各段调试状态 */
+export function buildDefaultSystemPrompt(
+  ctx: PromptContext,
+  showDebug = true,
+): string {
+  const builder = new PromptBuilder()
+    .pipe('coreRules', coreRules())
+    .pipe('toolGuide', toolGuide())
+    .pipe('deferredTools', deferredTools())
+    .pipe('sessionContext', sessionContext())
+
+  if (showDebug) {
+    builder.debug(ctx)
+  }
+
+  return builder.build(ctx)
+}

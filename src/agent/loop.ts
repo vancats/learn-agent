@@ -1,5 +1,6 @@
 import { streamText, type ModelMessage } from 'ai'
 import { ToolRegistry } from '../tools/registry.js'
+import type { TokenTracker } from '../context/defense.js'
 import { detect, recordCall, recordResult, resetHistory } from './loop-detection.js'
 import { isRetryable, calculateDelay, sleep } from './retry.js'
 
@@ -17,6 +18,7 @@ export async function agentLoop(
   registry: ToolRegistry,
   messages: ModelMessage[],
   system: string,
+  tracker?: TokenTracker,
 ) {
   let step = 0
   let totalTokens = 0
@@ -102,12 +104,15 @@ export async function agentLoop(
       break
     }
 
-    // 拿到这一步的完整结果，追加到消息历史
-    messages.push(...stepResponse!.messages)
-
-    // Token 预算追踪：budget 由调用方持有，跨轮持续累计
+    // Token 预算追踪与即时校准
     const inp = typeof stepUsage?.inputTokens === 'number' ? stepUsage.inputTokens : (stepUsage?.inputTokens?.total ?? 0)
     const out = typeof stepUsage?.outputTokens === 'number' ? stepUsage.outputTokens : (stepUsage?.outputTokens?.total ?? 0)
+    if (inp > 0) tracker?.updateFromAPI(inp)
+
+    // 拿到这一步的完整结果，追加到消息历史并计入增量估算
+    messages.push(...stepResponse!.messages)
+    tracker?.addMessages(stepResponse!.messages)
+
     totalTokens += inp + out
 
     if (totalTokens > TOKEN_BUDGET * 0.9) {
