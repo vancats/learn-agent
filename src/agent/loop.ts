@@ -1,5 +1,6 @@
 import { streamText, type ModelMessage } from 'ai'
 import { ToolRegistry } from '../tools/registry.js'
+import { type UsageTracker, normalizeUsage } from '../usage/tracker.js'
 import type { TokenTracker } from '../context/defense.js'
 import { detect, recordCall, recordResult, resetHistory } from './loop-detection.js'
 import { isRetryable, calculateDelay, sleep } from './retry.js'
@@ -18,7 +19,8 @@ export async function agentLoop(
   registry: ToolRegistry,
   messages: ModelMessage[],
   system: string,
-  tracker?: TokenTracker,
+  tracker?: UsageTracker,
+  tokenTracker?: TokenTracker,
 ) {
   let step = 0
   let totalTokens = 0
@@ -34,6 +36,7 @@ export async function agentLoop(
     let lastToolCall: { name: string; input: unknown } | null = null
     let stepResponse: Awaited<ReturnType<typeof streamText>['response']>
     let stepUsage: Awaited<ReturnType<typeof streamText>['usage']>
+    let stepProviderMetadata: Awaited<ReturnType<typeof streamText>['providerMetadata']>
 
     // 步骤级重试：包裹整个 stream 消费过程
     for (let attempt = 1; ; attempt++) {
@@ -86,6 +89,7 @@ export async function agentLoop(
         }
         stepResponse = await result.response
         stepUsage = await result.usage
+        stepProviderMetadata = await result.providerMetadata
 
         break
       } catch (error) {
@@ -104,17 +108,29 @@ export async function agentLoop(
       break
     }
 
-    // Token 预算追踪与即时校准
-    const inp = typeof stepUsage?.inputTokens === 'number' ? stepUsage.inputTokens : (stepUsage?.inputTokens?.total ?? 0)
-    const out = typeof stepUsage?.outputTokens === 'number' ? stepUsage.outputTokens : (stepUsage?.outputTokens?.total ?? 0)
-    if (inp > 0) tracker?.updateFromAPI(inp)
-
-    // 拿到这一步的完整结果，追加到消息历史并计入增量估算
     messages.push(...stepResponse!.messages)
-    tracker?.addMessages(stepResponse!.messages)
 
-    totalTokens += inp + out
+    // 把 usage 喂给 tracker；tracker 内部按四类 token 分别累加并算 cost
+    const norm = normalizeUsage(stepUsage, {
+      provider: model?.provider,
+      providerMetadata: stepProviderMetadata,
+    })
+    const stepRecord = tracker?.record(model?.modelId || 'mock-model', norm)
+    const promptTokens = norm.inputTokens + norm.cacheReadTokens + norm.cacheWriteTokens
+    if (promptTokens > 0) tokenTracker?.updateFromAPI(promptTokens)
+    tokenTracker?.addMessages(stepResponse!.messages)
+    totalTokens += promptTokens + norm.outputTokens
 
+    // cache 命中时才打印一行简洁状态，让 cache hit 立刻可见
+    if (stepRecord && (norm.cacheReadTokens > 0 || norm.cacheWriteTokens > 0)) {
+      const tag = norm.cacheReadTokens > 0 ? `\x1b[38;5;36m✓ cache hit\x1b[0m` : `\x1b[38;5;220m✎ cache write\x1b[0m`
+      const detail = norm.cacheReadTokens > 0 ? `read ${norm.cacheReadTokens}` : `write ${norm.cacheWriteTokens}`
+      console.log(`  [${tag}] ${detail} tokens · 本步 $${stepRecord.cost.toFixed(5)}`)
+    }
+
+    if (totalTokens > TOKEN_BUDGET * 0.9) {
+      console.log(`  [Token] ${totalTokens}/${TOKEN_BUDGET} (${Math.round(totalTokens / TOKEN_BUDGET * 100)}%)`)
+    }
     if (totalTokens > TOKEN_BUDGET * 0.9) {
       console.log(`  [Token] ${totalTokens}/${TOKEN_BUDGET} (${Math.round(totalTokens / TOKEN_BUDGET * 100)}%)`)
     }

@@ -17,6 +17,8 @@ import {
   runDefenseDemo,
 } from './context/compaction-demo.js'
 import { applyDefense, TokenTracker } from './context/defense.js'
+import { UsageTracker } from './usage/tracker.js'
+import { buildContextSnapshot, renderContextView, renderUsageView } from './context/view.js'
 
 const COMPACT_TRIGGER_TOKENS = 4000
 
@@ -101,7 +103,13 @@ async function compactIfNeeded(
 
 function handleShortcutCommand(
   cmd: string,
-  state: { messages: ModelMessage[]; timestamps: Map<number, number>; tracker: TokenTracker },
+  state: {
+    messages: ModelMessage[]
+    timestamps: Map<number, number>
+    tracker: TokenTracker
+    usageTracker: UsageTracker
+    systemPrompt: string
+  },
 ): boolean {
   if (cmd === 'sim') {
     const before = state.messages.length
@@ -118,6 +126,21 @@ function handleShortcutCommand(
     state.messages = runDefenseDemo(state.messages, state.timestamps, state.tracker)
     return true
   }
+  if (cmd === '/context') {
+    const snapshot = buildContextSnapshot({
+      modelName: (model as any)?.provider ?? 'unknown',
+      modelId: (model as any)?.modelId ?? 'unknown',
+      systemPrompt: state.systemPrompt,
+      toolsTokens: registry.countTokenEstimate().active,
+      messages: state.messages,
+    })
+    console.log(renderContextView(snapshot))
+    return true
+  }
+  if (cmd === '/usage') {
+    console.log(renderUsageView(state.usageTracker))
+    return true
+  }
   return false
 }
 
@@ -131,6 +154,7 @@ async function main() {
   let summary = ''
 
   const tracker = new TokenTracker()
+  const usageTracker = new UsageTracker('.usage/today.jsonl')
   const timestamps = new Map<number, number>()
   tracker.addMessages(messages)
   if (loaded.isNewSession) {
@@ -155,8 +179,8 @@ async function main() {
   })
 
   console.log(`活跃工具: ${registry.getActiveTools().length} 个`)
-  console.log('Super Agent v0.9 — Context Defense + Compaction (type "exit" to quit)')
-  console.log('快捷命令: sim（注入长历史）| status（查看用量）| defend（执行三层防线）\n')
+  console.log('Super Agent v0.10 — Cache + Cost Tracking (type "exit" to quit)')
+  console.log('快捷命令: sim | status | defend | /context | /usage\n')
 
   const rl = createInterface({ input: process.stdin, output: process.stdout })
   let isClosed = false
@@ -173,7 +197,7 @@ async function main() {
         return
       }
 
-      const shortcutState = { messages, timestamps, tracker }
+      const shortcutState = { messages, timestamps, tracker, usageTracker, systemPrompt: SYSTEM }
       if (handleShortcutCommand(trimmed, shortcutState)) {
         messages = shortcutState.messages
         ask()
@@ -190,7 +214,7 @@ async function main() {
       messages = runInstantDefense(messages, timestamps, tracker)
 
       const beforeLen = messages.length
-      await agentLoop(model, registry, messages, SYSTEM, tracker)
+      await agentLoop(model, registry, messages, SYSTEM, usageTracker, tracker)
       store.appendAll(messages.slice(beforeLen))
       recordTimestamps(timestamps, messages, beforeLen)
 

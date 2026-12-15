@@ -29,4 +29,4 @@
 ## 6. Prompt Cache 与成本追踪
 - **缓存模式与防失效原则**：分隐式前缀缓存（OpenAI / DeepSeek）、显式标记（Claude / Qwen 挂 `cache_control`）与显式对象（Gemini / 豆包 `cache_id`）；核心是**先静后动、保持前缀字节级稳定**（勿在 system prompt 开头塞时间戳或频繁改动 tools 列表）。
 - **多厂商 Usage 规范化**：`normalizeUsage()` 统一普通输入/输出与 cache read/write 四类 Token，显式按 provider 抹平口径差异（OpenAI `inputTokens` 已含 `cached_tokens` 需扣除，Anthropic 则分开统计）。
-- **成本与上下文可观测**：`UsageTracker` 通过 `baselineCost` 量化缓存节省额；`/context` 可视化上下文占比与自动压缩缓冲区，`/usage` 追踪命中率与实际花费。
+- **成本与上下文可观测**：`UsageTracker` 结合 `PRICE_TABLE` 按步算费、追加落盘 `.usage/today.jsonl`，并用 `baselineCost` 量化缓存节省额；`/context` 以 16×16 矩阵展示各切片占比与自动压缩缓冲区，`/usage` 展示命中率与花费汇总。
